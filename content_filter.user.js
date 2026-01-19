@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Content De-Duplicator
 // @namespace    http://tampermonkey.net/
-// @version      0.1
-// @description  Hides content you have already seen based on text content.
+// @version      0.2.0
+// @description  Hides content you have already seen based on text content. Works on Chrome & Firefox.
 // @author       Antigravity
 // @match        *://twitter.com/*
 // @match        *://x.com/*
@@ -239,10 +239,7 @@
 
         /**
          * Checks if content is a duplicate.
-         * Returns:
-         *  - 'seen_duplicate': Content is a duplicate of something seen elsewhere/earlier.
-         *  - 'original_seen': This IS the original content we saw before (e.g. reload). Keep visible.
-         *  - 'new': Never seen.
+         * Returns object: {status: 'seen_duplicate'|'original_seen'|'new', reason: string, distance: number}
          */
         check(text, currentId, scopeOverride) {
             const h = hashString(text.trim());
@@ -265,7 +262,11 @@
                         // Continue to check fuzzy in case we need to hide "self" due to *other* fuzzy matches
                         // (e.g. Threshold increased, or re-evaluating)
                     } else {
-                        return 'seen_duplicate';
+                        return {
+                            status: 'seen_duplicate',
+                            reason: 'Exact match (same hash)',
+                            distance: 0
+                        };
                     }
                 }
 
@@ -288,20 +289,23 @@
 
                         const dist = hammingDistance(sim, candidate.sim);
                         if (dist <= threshold) {
-                            // Found a DIFFERENT item that is similar
-                            return 'seen_duplicate';
+                            return {
+                                status: 'seen_duplicate',
+                                reason: `Fuzzy match (Hamming distance: ${dist}, threshold: ${threshold})`,
+                                distance: dist
+                            };
                         }
                     }
                 }
 
-                return isKnownSelf ? 'original_seen' : null;
+                return isKnownSelf ? { status: 'original_seen' } : null;
             };
 
             let result = null;
             if (CONFIG.scope === 'global') result = checkScope('global');
             if (!result) result = checkScope(window.location.hostname);
 
-            return result || 'new';
+            return result || { status: 'new' };
         }
 
         markSeen(text, currentId) {
@@ -408,15 +412,15 @@
 
             if (!text || text.length < 10) return; // Ignore very short content
 
-            const status = storage.check(text, currentId);
+            const result = storage.check(text, currentId);
 
-            if (status === 'seen_duplicate') {
-                hideItem(item, text);
-            } else if (status === 'new') {
+            if (result.status === 'seen_duplicate') {
+                hideItem(item, text, result);
+            } else if (result.status === 'new') {
                 storage.markSeen(text, currentId);
                 item.dataset.agProcessed = "true";
-            } else if (status === 'original_seen') {
-                // It's the original, just mark processed so we don't re-check constanty
+            } else if (result.status === 'original_seen') {
+                // It's the original, just mark processed so we don't re-check constantly
                 // Optional: Add visual indicator "You've seen this"
                 // item.style.border = "1px solid green"; // DEBUG
                 item.dataset.agProcessed = "true";
@@ -424,12 +428,24 @@
         });
     }
 
-    function hideItem(item, text) {
+    function hideItem(item, text, matchInfo) {
+        // Log the hide reason with better preview
+        const lines = text.split('\n').filter(l => l.trim());
+        const title = lines[0] || text.substring(0, 100);
+        const preview = title.substring(0, 120).replace(/\s+/g, ' ');
+
+        console.log(
+            `%c[Antigravity] Hidden: %c${matchInfo.reason}`,
+            'color: #ff6b6b; font-weight: bold',
+            'color: #4ecdc4'
+        );
+        console.log(`  📌 "${preview}${preview.length >= 120 ? '...' : ''}"`);
+
         // Create placeholder
         const placeholder = document.createElement('div');
         placeholder.className = 'ag-hidden-content';
         placeholder.innerText = 'Hidden (Seen) - Click to Reveal';
-        placeholder.title = text.substring(0, 50) + '...';
+        placeholder.title = `${matchInfo.reason}\n\n${text.substring(0, 200)}...`;
 
         // Helper to reveal
         const reveal = () => {
